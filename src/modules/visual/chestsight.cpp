@@ -30,6 +30,8 @@ struct Settings {
     unsigned mask=31;
     bool labels=true;
     bool hideOpened=false;
+    bool projected3D=true;
+    bool filledHighlight=true;
 };
 struct Hit { glm::vec3 p; unsigned kind; };
 struct Camera {
@@ -276,13 +278,18 @@ void ChestSightModule::onFrame(){
     for(std::size_t i=limit;i>0;--i){
         const auto& hit=*nearest[i-1];
         float x0=w,y0=h,x1=0,y1=0;
+        std::array<glm::vec2,8> corners{};
+        const bool chestShape=settings.projected3D&&(hit.kind==Chest||hit.kind==Trapped||hit.kind==Ender);
+        const float halfXZ=chestShape?0.4375f:0.5f;
+        const float upperY=chestShape?0.375f:0.5f;
         bool valid=true;
         for(int c=0;c<8;++c){
-            glm::vec3 off{(c&1)?.5f:-.5f,(c&2)?.5f:-.5f,(c&4)?.5f:-.5f};
+            glm::vec3 off{(c&1)?halfXZ:-halfXZ,(c&2)?upperY:-.5f,(c&4)?halfXZ:-halfXZ};
             const auto clip=projection*glm::vec4(view*(hit.p+off-camera.eye),1);
             if(!std::isfinite(clip.w)||clip.w<=.05f){valid=false;break;}
             const float x=(clip.x/clip.w*.5f+.5f)*w,y=(.5f-clip.y/clip.w*.5f)*h;
             if(!std::isfinite(x)||!std::isfinite(y)){valid=false;break;}
+            corners[c]={x,y};
             x0=std::min(x0,x);y0=std::min(y0,y);x1=std::max(x1,x);y1=std::max(y1,y);
         }
         if(!valid||x1<=x0||y1<=y0||x0>=w||y0>=h||x1<=0||y1<=0) continue;
@@ -294,8 +301,71 @@ void ChestSightModule::onFrame(){
             PLModMenu_DrawCommand cmd{};cmd.type=PL_DRAW_RECT_FILLED;cmd.x=x;cmd.y=y;cmd.w=rw;cmd.h=rh;cmd.color=col;
             commands.push_back(std::move(cmd));
         };
-        rect(x0,y0,x1-x0,thickness);rect(x0,y1-thickness,x1-x0,thickness);
-        rect(x0,y0,thickness,y1-y0);rect(x1-thickness,y0,thickness,y1-y0);
+        if(settings.projected3D){
+            // Draw projected geometry in the HUD, independent of the world's depth buffer.
+            // Fill only camera-facing faces so transparent surfaces do not stack.
+            const auto fillColor=(col&0xffffffu)|(std::uint32_t(std::lround(settings.opacity*255.f*.40f))<<24);
+            auto triangle=[&](glm::vec2 a,glm::vec2 b,glm::vec2 c){
+                PLModMenu_DrawCommand cmd{};cmd.type=PL_DRAW_TRIANGLE_FILLED;
+                cmd.x=a.x;cmd.y=a.y;cmd.w=b.x;cmd.h=b.y;cmd.x3=c.x;cmd.y3=c.y;cmd.color=fillColor;
+                commands.push_back(std::move(cmd));
+            };
+            auto face=[&](int a,int b,int c,int d){
+                // Clip each face to the viewport before triangulating.
+                std::vector<glm::vec2> poly{corners[a],corners[b],corners[c],corners[d]};
+                for(int side=0;side<4&&!poly.empty();++side){
+                    std::vector<glm::vec2> next;
+                    auto signedDistance=[&](glm::vec2 p){
+                        switch(side){case 0:return p.x;case 1:return w-p.x;case 2:return p.y;default:return h-p.y;}
+                    };
+                    auto prev=poly.back();float dp=signedDistance(prev);
+                    for(auto cur:poly){
+                        const float dc=signedDistance(cur);
+                        if((dp>=0)!=(dc>=0)) next.push_back(prev+(cur-prev)*(dp/(dp-dc)));
+                        if(dc>=0)next.push_back(cur);
+                        prev=cur;dp=dc;
+                    }
+                    poly.swap(next);
+                }
+                for(std::size_t n=1;n+1<poly.size();++n)triangle(poly[0],poly[n],poly[n+1]);
+            };
+            if(settings.filledHighlight){
+                const auto rel=camera.eye-hit.p;
+                if(rel.x < -halfXZ) face(0,2,6,4);
+                if(rel.x > halfXZ) face(1,5,7,3);
+                if(rel.y < -.5f) face(0,4,5,1);
+                if(rel.y > upperY) face(2,3,7,6);
+                if(rel.z < -halfXZ) face(0,1,3,2);
+                if(rel.z > halfXZ) face(4,6,7,5);
+            }
+            auto line=[&](glm::vec2 a,glm::vec2 b){
+                // Liang-Barsky clipping keeps off-screen edges bounded.
+                const auto delta=b-a;
+                float lo=0.f,hi=1.f;
+                auto clip=[&](float p,float q){
+                    if(std::abs(p)<1e-6f)return q>=0.f;
+                    const float t=q/p;
+                    if(p<0.f)lo=std::max(lo,t);else hi=std::min(hi,t);
+                    return lo<=hi;
+                };
+                if(!clip(-delta.x,a.x)||!clip(delta.x,w-a.x)||!clip(-delta.y,a.y)||!clip(delta.y,h-a.y))return;
+                b=a+delta*hi;a+=delta*lo;
+                PLModMenu_DrawCommand cmd{};cmd.type=PL_DRAW_LINE;
+                cmd.x=a.x;cmd.y=a.y;cmd.w=b.x-a.x;cmd.h=b.y-a.y;cmd.size=thickness;cmd.color=col;
+                commands.push_back(std::move(cmd));
+            };
+            // Each bit flips one axis: exactly 12 edges, no duplicates.
+            for(int c=0;c<8;++c)for(int bit:{1,2,4})if(!(c&bit))line(corners[c],corners[c|bit]);
+        }else{
+            if(settings.filledHighlight){
+                PLModMenu_DrawCommand fill{};fill.type=PL_DRAW_RECT_FILLED;
+                fill.x=x0;fill.y=y0;fill.w=x1-x0;fill.h=y1-y0;
+                fill.color=(col&0xffffffu)|(std::uint32_t(std::lround(settings.opacity*255.f*.40f))<<24);
+                commands.push_back(std::move(fill));
+            }
+            rect(x0,y0,x1-x0,thickness);rect(x0,y1-thickness,x1-x0,thickness);
+            rect(x0,y0,thickness,y1-y0);rect(x1-thickness,y0,thickness,y1-y0);
+        }
         if(settings.labels){
             PLModMenu_DrawCommand label{};label.type=PL_DRAW_TEXT;label.x=x0;label.y=std::max(0.f,y0-h/36.f);
             label.w=1;label.h=1;label.size=std::max(12.f,h/45.f);label.color=col;
@@ -313,6 +383,8 @@ void ChestSightModule::loadConfig(const nlohmann::json& j){
     settings.color=j.value("color",settings.color);
     settings.labels=j.value("distanceLabels",settings.labels);
     settings.hideOpened=j.value("hideOpenedContainers",settings.hideOpened);
+    settings.projected3D=j.value("projected3D",settings.projected3D);
+    settings.filledHighlight=j.value("filledHighlight",settings.filledHighlight);
     unsigned mask=0;
     if(j.value("normalChests",bool(settings.mask&Chest)))mask|=Chest;
     if(j.value("trappedChests",bool(settings.mask&Trapped)))mask|=Trapped;
@@ -327,6 +399,7 @@ void ChestSightModule::saveConfig(nlohmann::json& j){
     std::lock_guard lock(mutex);
     j["range"]=settings.range;j["opacity"]=settings.opacity;j["color"]=settings.color;j["distanceLabels"]=settings.labels;
     j["hideOpenedContainers"]=settings.hideOpened;
+    j["projected3D"]=settings.projected3D;j["filledHighlight"]=settings.filledHighlight;
     j["normalChests"]=bool(settings.mask&Chest);j["trappedChests"]=bool(settings.mask&Trapped);j["enderChests"]=bool(settings.mask&Ender);
     j["barrels"]=bool(settings.mask&Barrel);j["shulkerBoxes"]=bool(settings.mask&Shulker);
 }
