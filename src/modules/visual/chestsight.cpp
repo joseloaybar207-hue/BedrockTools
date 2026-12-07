@@ -15,6 +15,8 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <set>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -27,6 +29,7 @@ struct Settings {
     std::string color="#FFFF00";
     unsigned mask=31;
     bool labels=true;
+    bool hideOpened=false;
 };
 struct Hit { glm::vec3 p; unsigned kind; };
 struct Camera {
@@ -57,6 +60,28 @@ Camera camera;
 Scan scan;
 using GetPlayer = Player*(*)(ClientInstance*);
 GetPlayer getPlayer=nullptr;
+using GetBlock = const Block*(*)(BlockSource*,const BlockPos&);
+GetBlock getBlock=nullptr;
+using OpenKey = std::tuple<int,int,int,unsigned>;
+std::set<OpenKey> opened;
+void* openedLevel=nullptr;
+void* openedDimension=nullptr;
+struct PendingOpen {
+    bool valid=false;
+    OpenKey key{};
+    Clock::time_point at{};
+};
+PendingOpen pendingOpen;
+void syncOpened(Player* p) {
+    void* level=p?p->level():nullptr;
+    void* dim=p?p->dimension():nullptr;
+    if(!level||!dim||openedLevel!=level||openedDimension!=dim) {
+        opened.clear(); pendingOpen={}; openedLevel=level; openedDimension=dim;
+    }
+}
+OpenKey keyOf(BlockPos pos,unsigned k){return {pos.x,pos.y,pos.z,k};}
+OpenKey keyOf(const Hit& h){return {int(std::floor(h.p.x)),int(std::floor(h.p.y)),int(std::floor(h.p.z)),h.kind};}
+
 bool finite(glm::vec3 p) { return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z); }
 glm::vec3 convert(Vec3 p) { return {p.x,p.y,p.z}; }
 float distance2(glm::vec3 a,glm::vec3 b) { auto d=a-b; return glm::dot(d,d); }
@@ -144,12 +169,54 @@ void ChestSightModule::onEnable(){
     std::lock_guard lock(mutex);
     scan={}; camera={};
     getPlayer=reinterpret_cast<GetPlayer>(bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ClientInstanceGetLocalPlayer));
+    getBlock=reinterpret_cast<GetBlock>(bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::BlockSourceGetBlock));
+    auto* client=static_cast<ClientInstance*>(bedrocktools::core::gamehooks::clientInstance());
+    syncOpened(client&&getPlayer?getPlayer(client):nullptr);
     active.store(getPlayer!=nullptr,std::memory_order_release);
 }
 void ChestSightModule::onDisable(){
     active.store(false,std::memory_order_release);
     std::lock_guard lock(mutex);
-    scan={}; camera={}; clear(moduleId);
+    scan={}; camera={}; pendingOpen={}; clear(moduleId);
+}
+// Observe the existing game hooks; never mutate container data or send extra interactions.
+void ChestSightTrackWorld(void* nativeClient){
+    std::lock_guard lock(mutex);
+    if(!getPlayer) return;
+    auto* client=static_cast<ClientInstance*>(nativeClient);
+    syncOpened(client?getPlayer(client):nullptr);
+}
+void ChestSightContainerAttempt(const void* position){
+    if(!active.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(mutex);
+    pendingOpen={};
+    if(!active.load(std::memory_order_relaxed)||!position||!getPlayer||!getBlock) return;
+    auto* client=static_cast<ClientInstance*>(bedrocktools::core::gamehooks::clientInstance());
+    auto* p=client?getPlayer(client):nullptr;
+    syncOpened(p);
+    if(!p||!openedLevel||!openedDimension||!p->stateVectorComponent()) return;
+    auto* region=client->region();
+    if(!region) return;
+    BlockPos pos{};
+    std::memcpy(&pos,position,sizeof(pos));
+    if(pos.y<region->minHeight()||pos.y>=region->maxHeight()) return;
+    const auto playerPos=convert(p->position());
+    const glm::vec3 center{pos.x+.5f,pos.y+.5f,pos.z+.5f};
+    if(!finite(playerPos)||distance2(center,playerPos)>100.f) return;
+    const unsigned k=classify(getBlock(region,pos));
+    if(k) pendingOpen={true,keyOf(pos,k),Clock::now()};
+}
+void ChestSightContainerOpened(){
+    if(!active.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(mutex);
+    if(!active.load(std::memory_order_relaxed)||!getPlayer) return;
+    auto* client=static_cast<ClientInstance*>(bedrocktools::core::gamehooks::clientInstance());
+    auto* p=client?getPlayer(client):nullptr;
+    syncOpened(p);
+    if(pendingOpen.valid&&Clock::now()-pendingOpen.at<=std::chrono::seconds(2)){
+        if(opened.size()<65536) opened.insert(pendingOpen.key);
+    }
+    pendingOpen={};
 }
 void ChestSightCaptureCamera(void* native,void* player){
     if(!active.load(std::memory_order_acquire)||!native||!player) return;
@@ -176,6 +243,7 @@ void ChestSightCaptureWorld(void* renderer,float fov){
     auto* p=getPlayer(client); auto* region=client->region();
     auto* view=client->levelRenderer()->playerRenderer();
     if(!p||!region||!view||!p->level()||!p->dimension()) {camera={};scan={};return;}
+    syncOpened(p);
     const auto eye=convert(view->cameraPosition()),pos=convert(p->position());
     if(!finite(eye)||!finite(pos)||!p->stateVectorComponent()) return;
     if(camera.level!=p->level()||camera.dimension!=p->dimension()) return;
@@ -199,8 +267,10 @@ void ChestSightModule::onFrame(){
     std::vector<PLModMenu_DrawCommand> commands;
     std::vector<const Hit*> nearest;
     const auto& hits=scan.hits.empty()?scan.pending:scan.hits;
-    for(const auto& hit:hits) if((hit.kind&settings.mask)&&distance2(hit.p,camera.player)<=float(settings.range*settings.range)) nearest.push_back(&hit);
+    for(const auto& hit:hits) if((hit.kind&settings.mask)&&distance2(hit.p,camera.player)<=float(settings.range*settings.range)&&(!settings.hideOpened||!opened.contains(keyOf(hit)))) nearest.push_back(&hit);
     const auto limit=std::min<std::size_t>(nearest.size(),256);
+    std::vector<std::string> labelStrings;
+    labelStrings.reserve(limit);
     std::partial_sort(nearest.begin(),nearest.begin()+limit,nearest.end(),[](auto a,auto b){return distance2(a->p,camera.eye)<distance2(b->p,camera.eye);});
     // Far boxes first, near boxes last. The launcher HUD is independent of world depth.
     for(std::size_t i=limit;i>0;--i){
@@ -230,7 +300,8 @@ void ChestSightModule::onFrame(){
             PLModMenu_DrawCommand label{};label.type=PL_DRAW_TEXT;label.x=x0;label.y=std::max(0.f,y0-h/36.f);
             label.w=1;label.h=1;label.size=std::max(12.f,h/45.f);label.color=col;
             const std::string text=std::string(name(hit.kind))+" "+std::to_string(int(std::lround(std::sqrt(distance2(hit.p,camera.player)))))+"m";
-            label.text=text.c_str();commands.push_back(std::move(label));
+            labelStrings.push_back(text);
+            label.text=labelStrings.back().c_str();commands.push_back(std::move(label));
         }
     }
     submitDrawCommands(moduleId,commands);
@@ -241,6 +312,7 @@ void ChestSightModule::loadConfig(const nlohmann::json& j){
     settings.opacity=boundedOpacity(j.value("opacity",settings.opacity));
     settings.color=j.value("color",settings.color);
     settings.labels=j.value("distanceLabels",settings.labels);
+    settings.hideOpened=j.value("hideOpenedContainers",settings.hideOpened);
     unsigned mask=0;
     if(j.value("normalChests",bool(settings.mask&Chest)))mask|=Chest;
     if(j.value("trappedChests",bool(settings.mask&Trapped)))mask|=Trapped;
@@ -254,6 +326,7 @@ void ChestSightModule::saveConfig(nlohmann::json& j){
     Module::saveConfig(j);
     std::lock_guard lock(mutex);
     j["range"]=settings.range;j["opacity"]=settings.opacity;j["color"]=settings.color;j["distanceLabels"]=settings.labels;
+    j["hideOpenedContainers"]=settings.hideOpened;
     j["normalChests"]=bool(settings.mask&Chest);j["trappedChests"]=bool(settings.mask&Trapped);j["enderChests"]=bool(settings.mask&Ender);
     j["barrels"]=bool(settings.mask&Barrel);j["shulkerBoxes"]=bool(settings.mask&Shulker);
 }

@@ -1,4 +1,5 @@
 #include "GameHooks.hpp"
+#include "modules/visual/chestsight.hpp"
 #include <bedrocktools/Version.hpp>
 
 #include "core/memory/Hooks.hpp"
@@ -202,6 +203,7 @@ bool survivalModeUseItemAsAttackDetour(void* gameMode, void* item, const void* d
 
 InteractionResultValue gameModeUseItemOnDetour(void* gameMode, void* item, const void* position, std::uint8_t face, const void* hit, std::uint32_t interactionMode, const void* block, bool firstEvent) {
     GameModeActionScope scope{GameModeType::GameMode, gameMode};
+    if (firstEvent && gameModeActionDepth == 1) ChestSightContainerAttempt(position);
     const auto result = gameModeUseItemOnOriginal ? gameModeUseItemOnOriginal(gameMode, item, position, face, hit, interactionMode, block, firstEvent) : InteractionResultValue{};
     if (firstEvent && (interactionSucceeded(result) || (interactionSwings(result) && itemStackHasItem(item)))) scope.publish(GameModeAction::UseItemOn);
     return result;
@@ -209,6 +211,7 @@ InteractionResultValue gameModeUseItemOnDetour(void* gameMode, void* item, const
 
 InteractionResultValue survivalModeUseItemOnDetour(void* gameMode, void* item, const void* position, std::uint8_t face, const void* hit, std::uint32_t interactionMode, const void* block, bool firstEvent) {
     GameModeActionScope scope{GameModeType::SurvivalMode, gameMode};
+    if (firstEvent && gameModeActionDepth == 1) ChestSightContainerAttempt(position);
     const auto result = survivalModeUseItemOnOriginal ? survivalModeUseItemOnOriginal(gameMode, item, position, face, hit, interactionMode, block, firstEvent) : InteractionResultValue{};
     if (firstEvent && (interactionSucceeded(result) || (interactionSwings(result) && itemStackHasItem(item)))) scope.publish(GameModeAction::UseItemOn);
     return result;
@@ -242,6 +245,7 @@ bool gameModeAttackDetour(void* gameMode, void* target, bool playPredictiveSound
 void* clientUpdateDetour(void* clientInstance, bool value) {
     if (clientInstance) currentClientInstance.store(clientInstance, std::memory_order_release);
     void* result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
+    ChestSightTrackWorld(clientInstance);
     ClientInstanceUpdateEvent event{reinterpret_cast<bedrocktools::sdk::ClientInstance*>(clientInstance)};
     bus().publish(event);
     return result;
@@ -258,6 +262,7 @@ std::uint32_t containerSlotSelectedDetour(void* controller, const std::string& c
 }
 
 void* containerOpenDetour(void* a0, void* a1, void* a2, void* a3, void* a4, void* a5, void* a6, void* a7) {
+    ChestSightContainerOpened();
     ScreenStateEvent event{ScreenKind::Container, ScreenPhase::Opened, a0};
     bus().publish(event);
     return containerOpenOriginal ? containerOpenOriginal(a0, a1, a2, a3, a4, a5, a6, a7) : nullptr;
