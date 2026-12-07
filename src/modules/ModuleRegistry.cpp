@@ -43,6 +43,7 @@
 #include "visual/cinematiccamera.hpp"
 #include "visual/breadcrumbs.hpp"
 #include "visual/lightoverlay.hpp"
+#include "visual/chestsight.hpp"
 #include "visual/shulkerpreview.hpp"
 #include "visual/connectedglass.hpp"
 #include "player/skinstealer.hpp"
@@ -138,6 +139,7 @@ void registerAllModules() {
     registry.emplace<AutoGG>();
     registry.emplace<HiveUtilsModule>();
     registry.emplace<LightOverlayModule>();
+    registry.emplace<ChestSightModule>();
     registry.emplace<ShulkerPreviewModule>();
     registry.emplace<ConnectedGlassModule>();
     registry.emplace<ForceGlobalRPModule>();

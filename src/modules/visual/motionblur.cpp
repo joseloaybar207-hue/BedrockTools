@@ -1,4 +1,5 @@
 #include "motionblur.hpp"
+#include "chestsight.hpp"
 #include "core/GameHooks.hpp"
 #include "core/memory/Hooks.hpp"
 #include "modules/ModuleRegistry.hpp"
@@ -255,6 +256,7 @@ void clearBufferFiHook(GLenum buffer, GLint drawBuffer, GLfloat depth, GLint ste
 
 void renderLevelHook(void* renderer, void* context, void* view) {
     if (instance) instance->captureWorld(renderer);
+    ChestSightCaptureWorld(renderer, worldFov.load(std::memory_order_relaxed));
     if (renderLevelOriginal) renderLevelOriginal(renderer, context, view);
 }
 
@@ -527,6 +529,7 @@ void MotionBlurModule::onDisable() {
 }
 
 void MotionBlurCaptureCamera(void* camera, void* player) {
+    ChestSightCaptureCamera(camera, player);
     if (instance) instance->captureCamera(camera, player);
 }
 
