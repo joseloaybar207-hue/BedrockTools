@@ -98,7 +98,7 @@ unsigned classify(const Block* block) {
     if (n=="shulker_box"||n=="undyed_shulker_box"||n.ends_with("_shulker_box")) return Shulker;
     return 0;
 }
-const char* name(unsigned k) {
+const char* containerKindName(unsigned k) {
     switch(k) {case Chest:return "Chest";case Trapped:return "Trapped";case Ender:return "Ender";case Barrel:return "Barrel";default:return "Shulker";}
 }
 void beginScan(glm::vec3 p,const Settings& cfg) {
@@ -299,7 +299,7 @@ void ChestSightModule::onFrame(){
         if(settings.labels){
             PLModMenu_DrawCommand label{};label.type=PL_DRAW_TEXT;label.x=x0;label.y=std::max(0.f,y0-h/36.f);
             label.w=1;label.h=1;label.size=std::max(12.f,h/45.f);label.color=col;
-            const std::string text=std::string(name(hit.kind))+" "+std::to_string(int(std::lround(std::sqrt(distance2(hit.p,camera.player)))))+"m";
+            const std::string text=std::string(containerKindName(hit.kind))+" "+std::to_string(int(std::lround(std::sqrt(distance2(hit.p,camera.player)))))+"m";
             labelStrings.push_back(text);
             label.text=labelStrings.back().c_str();commands.push_back(std::move(label));
         }
