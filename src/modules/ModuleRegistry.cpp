@@ -1,6 +1,7 @@
 #include "ModuleRegistry.hpp"
 #include "visual/fullbright.hpp"
 #include "visual/motionblur.hpp"
+#include "visual/chestsight.hpp"
 #include "visual/fogcolor.hpp"
 #include "visual/glintcolor.hpp"
 #include "visual/tnttimer.hpp"
@@ -93,6 +94,7 @@ void registerAllModules() {
     if (!registry.modules().empty()) return;
     registry.emplace<FullbrightModule>();
     registry.emplace<MotionBlurModule>();
+    registry.emplace<ChestSightModule>();
     registry.emplace<FogColorModule>();
     registry.emplace<GlintColorModule>();
     registry.emplace<TntTimerModule>();
